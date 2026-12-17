@@ -1,0 +1,11 @@
+{
+  "name": "claude-agent-pipeline",
+  "owner": { "name": "rafaelg3r" },
+  "plugins": [
+    {
+      "name": "pipeline",
+      "source": "./",
+      "description": "Pipeline de agentes (orquestrador, criador, analista, crítico, implementador) com painel de consumo por agente."
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "name": "pipeline",
+  "version": "0.1.0",
+  "description": "Pipeline de agentes (orquestrador, criador, analista, crítico, implementador) com painel de consumo por agente.",
+  "author": { "name": "rafaelg3r" },
+  "license": "MIT",
+  "repository": "https://github.com/rafaelg3r/claude-agent-pipeline",
+  "types": "./types/index.d.ts"
+}
