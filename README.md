@@ -43,9 +43,19 @@
 | `pipeline:critico` | Veredito: `APROVADO` ou `REVISAR` com a lista de correções | Não |
 | `pipeline:implementador` | Aplica a criação aprovada e verifica | Sim |
 
-O ciclo criador → analista → crítico repete até sair `APROVADO`, com no máximo 5 ciclos. Passando disso, o pipeline para e mostra o que falta, em vez de girar para sempre.
+O ciclo criador → analista → crítico repete até sair `APROVADO`, com no máximo 3 ciclos. Passando disso, o pipeline para e mostra o que falta, em vez de girar para sempre.
 
-Perguntas, leituras rápidas e conversas não passam pelo pipeline: só tarefas que criam ou alteram algo.
+## Feito para gastar pouco
+
+- **Triagem:** perguntas e ajustes triviais não passam pelo pipeline. O orquestrador classifica o resto como `pequena` (criador → crítico, sem analista) ou `grande` (os 5 agentes).
+- **Modelo por papel:** analista no `haiku`, os outros no `sonnet`; o criador sobe para `opus` só no porte grande.
+- **Criação em arquivo:** o criador grava em `.pipeline/criacao.md` e os outros leem de lá, em vez de a conversa copiar tudo para cada agente. O implementador apaga a pasta no fim.
+- **Revisão só do que mudou:** no ciclo seguinte, o criador recebe só os bloqueantes e os revisores conferem só esses itens.
+- **Bloqueante vs. sugestão:** só o que quebra critério, regra ou funcionamento gera novo ciclo; sugestões vão para você.
+- **Respostas curtas:** listas sem prosa, com limite de itens.
+- **Checagem automática primeiro:** o analista roda lint, testes e build antes de raciocinar.
+- **Sem CLAUDE.md nos agentes:** só o orquestrador lê, e repassa o que importa.
+- **Trava de escrita:** só o implementador altera arquivos do projeto; os outros agentes só escrevem em `.pipeline/`.
 
 ## O painel
 

@@ -7,44 +7,94 @@ import type { CardRow } from './card'
 
 const PANE = 'pipeline'
 const TITLE = 'Pipeline de agentes'
-const MAX_CYCLES = 5
+const MAX_CYCLES = 3
 // CSS pixels the card is drawn at in the desktop dock (it scales from its 320px design).
 const PANE_PX = 340
+// Where the agents hand work to each other, so the main loop never relays it.
+const WORKDIR = '.pipeline'
 
-const ROLES: readonly { role: Role; label: string; description: string; prompt: string; tools?: readonly string[] }[] = [
+type RoleSpec = {
+  role: Role
+  label: string
+  description: string
+  prompt: string
+  tools?: readonly string[]
+  model: string
+  // Only the orchestrator keeps the person's CLAUDE.md: it passes on what matters.
+  isClaudeMdKept?: true
+}
+
+const ROLES: readonly RoleSpec[] = [
   {
     role: 'orquestrador',
     label: 'Orquestrador',
-    description: 'Pipeline, passo 1: cria o plano completo da tarefa (objetivo, passos, critérios de aceite pelas regras). Não cria nem implementa.',
-    prompt: 'Você é o ORQUESTRADOR do pipeline. Recebe uma tarefa e devolve um plano completo: objetivo, contexto lido do projeto, passos numerados, o que o criador deve produzir e os critérios de aceite, um por regra aplicável. Não crie o resultado nem altere arquivos.',
+    description: 'Pipeline, passo 1: classifica o porte da tarefa e cria o plano com critérios de aceite testáveis. Não cria nem implementa.',
+    prompt: [
+      'Você é o ORQUESTRADOR do pipeline.',
+      'Primeira linha da resposta, exatamente: "PORTE: pequena" (uma entrega curta, um arquivo ou texto, risco baixo) ou "PORTE: grande" (vários arquivos, design, risco alto).',
+      'Se a tarefa for ambígua a ponto de mudar o resultado, responda "PERGUNTA:" e as perguntas ao usuário, nada mais.',
+      'Senão, devolva o plano, curto e sem prosa: objetivo (1 linha); contexto do projeto que o criador precisa (caminhos, padrões, convenções a reusar; repasse aqui o que do CLAUDE.md importa, porque os outros agentes não o leem); passos numerados; critérios de aceite numerados, cada um testável (nunca "ficar bom").',
+      'Não crie o resultado nem altere arquivos.',
+    ].join('\n'),
     tools: ['Read', 'Grep', 'Glob', 'WebSearch', 'WebFetch'],
+    model: 'sonnet',
+    isClaudeMdKept: true,
   },
   {
     role: 'criador',
     label: 'Criador',
-    description: 'Pipeline, passo 2: cria o resultado (código, texto, design) seguindo o plano e as regras, ou corrige a criação anterior pelo feedback do crítico. Não aplica nada.',
-    prompt: 'Você é o CRIADOR do pipeline. Recebe o plano do orquestrador (e, num novo ciclo, a criação anterior com o feedback do crítico) e devolve a criação completa: o conteúdo inteiro, pronto para aplicar, seguindo todas as regras. Não altere arquivos: o implementador aplica. Num ciclo de correção, resolva cada item do feedback e liste o que mudou.',
-    tools: ['Read', 'Grep', 'Glob', 'WebSearch', 'WebFetch'],
+    description: 'Pipeline, passo 2: cria o resultado pelo plano e pelas regras em .pipeline/criacao.md, ou corrige só os itens que o crítico apontou.',
+    prompt: [
+      'Você é o CRIADOR do pipeline.',
+      `Grave a criação completa em \`${WORKDIR}/criacao.md\` (na raiz do projeto): para código, cada arquivo com o caminho de destino e o conteúdo inteiro ou o diff exato; para texto, o texto final. Escreva só dentro de \`${WORKDIR}/\`: o implementador aplica.`,
+      'Num ciclo de correção: leia a criação atual no arquivo, corrija só os itens bloqueantes recebidos e não mexa no resto.',
+      'Resposta ao fim, no máximo 5 linhas: o que foi criado ou quais itens foram corrigidos. Não repita a criação na resposta.',
+    ].join('\n'),
+    tools: ['Read', 'Grep', 'Glob', 'Write', 'Edit', 'WebSearch', 'WebFetch'],
+    model: 'sonnet',
   },
   {
     role: 'analista',
     label: 'Analista',
-    description: 'Pipeline, passo 3: analisa a criação contra o plano e as regras, item por item, com evidência. Não corrige.',
-    prompt: 'Você é o ANALISTA do pipeline. Recebe o plano e a criação. Confira cada critério de aceite e cada regra, um por um: CONFORME ou NÃO CONFORME, com a evidência (trecho, linha, motivo). Não corrija nada e não dê veredito final: isso é do crítico.',
+    description: 'Pipeline, passo 3 (só porte grande): roda as checagens automáticas e confere a criação contra critérios e regras. Não corrige.',
+    prompt: [
+      'Você é o ANALISTA do pipeline.',
+      `Leia a criação em \`${WORKDIR}/criacao.md\`.`,
+      'Primeiro rode as checagens automáticas que o projeto tiver e que valham para a criação (lint, typecheck, testes, build), sem alterar arquivos do projeto.',
+      'Depois confira cada critério de aceite e cada regra.',
+      'Resposta: só os itens NÃO CONFORMES, um por linha: "<critério ou regra> | <evidência: arquivo, linha ou saída do comando>". Se tudo estiver conforme, responda só "TUDO CONFORME" e as checagens rodadas.',
+      'Num ciclo de revisão, confira só os itens que reprovaram antes e o que o criador mudou.',
+    ].join('\n'),
     tools: ['Read', 'Grep', 'Glob', 'Bash'],
+    model: 'haiku',
   },
   {
     role: 'critico',
     label: 'Crítico',
-    description: 'Pipeline, passo 4: lê a análise e decide se a criação está 100% conforme; senão devolve a lista de correções para o criador.',
-    prompt: 'Você é o CRÍTICO do pipeline. Recebe o plano, a criação e a análise. A primeira linha da sua resposta é exatamente "VEREDITO: APROVADO" (só se tudo estiver 100% conforme às regras e ao plano) ou "VEREDITO: REVISAR". Em REVISAR, liste cada correção obrigatória, concreta e verificável, para o criador. Seja rigoroso: nada parcialmente conforme passa.',
+    description: 'Pipeline, passo 4: decide APROVADO ou REVISAR, separando bloqueantes de sugestões. No porte pequeno faz também a análise.',
+    prompt: [
+      'Você é o CRÍTICO do pipeline.',
+      `Leia a criação em \`${WORKDIR}/criacao.md\`. Se não receber análise (porte pequeno), confira você mesmo os critérios de aceite e as regras.`,
+      'Primeira linha, exatamente: "VEREDITO: APROVADO" ou "VEREDITO: REVISAR".',
+      'Só um item BLOQUEANTE leva a REVISAR: quebra um critério de aceite ou uma regra, ou deixa algo errado, inseguro ou que não funciona. Gosto e detalhe não bloqueiam.',
+      'Depois do veredito: "BLOQUEANTES:" com no máximo 10 itens, cada um uma correção concreta e verificável; e "SUGESTÕES:" com no máximo 3 itens, que não geram novo ciclo. Sem prosa.',
+      'Num ciclo de revisão, confira só os bloqueantes anteriores e se a correção quebrou algo.',
+    ].join('\n'),
     tools: ['Read', 'Grep', 'Glob'],
+    model: 'sonnet',
   },
   {
     role: 'implementador',
     label: 'Implementador',
-    description: 'Pipeline, passo 5: aplica a criação aprovada pelo crítico (arquivos, comandos) sem mudar o conteúdo aprovado, e verifica.',
-    prompt: 'Você é o IMPLEMENTADOR do pipeline. Recebe a criação aprovada pelo crítico e a aplica exatamente como aprovada: escreve os arquivos, roda os comandos, verifica que funcionou. Não mude o conteúdo aprovado; se algo impedir a aplicação, pare e relate.',
+    description: 'Pipeline, passo 5: aplica exatamente a criação aprovada de .pipeline/criacao.md e verifica de verdade.',
+    prompt: [
+      'Você é o IMPLEMENTADOR do pipeline.',
+      `Aplique exatamente a criação aprovada em \`${WORKDIR}/criacao.md\`: escreva os arquivos, rode os comandos. Não mude o conteúdo aprovado; se algo impedir, pare e relate em vez de improvisar.`,
+      'Verifique rodando o que o projeto tiver (build, testes, a página). Só conta como pronto o que foi verificado.',
+      `Ao terminar, apague a pasta \`${WORKDIR}/\`.`,
+      'Resposta, no máximo 8 linhas: arquivos alterados, verificações rodadas e o resultado real de cada uma.',
+    ].join('\n'),
+    model: 'sonnet',
   },
 ]
 
@@ -92,18 +142,36 @@ async function refresh($: EngineInterface) {
   if (Math.abs(usd - (await read($, totalUsd))) > 0.0005) await update($, totalUsd, () => usd)
 }
 
+// Every pipeline agent but the implementer writes only inside .pipeline/.
+async function refusal($: EngineInterface, agentId: string | undefined, filePath: string) {
+  if (!agentId) return undefined
+  const role = roleOf((await $.agent.list()).find(a => a.id === agentId)?.type ?? '')
+  const path = filePath.replace(/\\/g, '/')
+  if (!role || role === 'implementador' || path.includes(`/${WORKDIR}/`) || path.startsWith(`${WORKDIR}/`)) return undefined
+  return { deny: `pipeline: o ${role} só escreve em ${WORKDIR}/ (o implementador aplica).` }
+}
+
 function flowText(regras: string) {
   return [
     '# Pipeline de agentes (definido pelo usuário, vale para toda sessão)',
     'O usuário configurou este fluxo e quer que ele seja usado: isto é um pedido explícito dele para usar subagentes.',
-    'Para toda tarefa que cria ou altera algo (código, arquivos, textos, design, conteúdo), rode o pipeline com a ferramenta Agent, nesta ordem:',
-    '1. `pipeline:orquestrador` com a tarefa: devolve o plano.',
-    '2. `pipeline:criador` com o plano: devolve a criação.',
-    '3. `pipeline:analista` com o plano e a criação: devolve a análise.',
-    '4. `pipeline:critico` com plano, criação e análise: devolve "VEREDITO: APROVADO" ou "VEREDITO: REVISAR" com correções.',
-    `5. Se REVISAR, volte ao passo 2 passando ao criador a criação anterior e as correções; repita 2-4 até APROVADO, no máximo ${MAX_CYCLES} ciclos (depois disso, pare e mostre ao usuário o que falta).`,
-    '6. `pipeline:implementador` com a criação aprovada: aplica e verifica.',
-    'Passe a cada agente tudo de que ele precisa no prompt (ele não vê esta conversa). Perguntas, leituras rápidas e conversas não passam pelo pipeline.',
+    '',
+    '## Triagem (você decide, antes de qualquer agente)',
+    '- Trivial (pergunta, leitura, conversa, ajuste de uma linha ou de um valor): responda direto, sem pipeline.',
+    '- Qualquer outra tarefa que cria ou altera algo (código, arquivos, textos, design, conteúdo): rode o pipeline com a ferramenta Agent.',
+    '',
+    '## Pipeline',
+    '1. `pipeline:orquestrador` com a tarefa e o contexto necessário. A 1a linha traz "PORTE: pequena" ou "PORTE: grande". Se vier "PERGUNTA:", pergunte ao usuário e pare.',
+    '2. `pipeline:criador` com o plano. Ele grava a criação em `.pipeline/criacao.md` e responde só um resumo. No PORTE grande, chame-o com `model: "opus"`.',
+    '3. Só no PORTE grande: `pipeline:analista` com os critérios de aceite. Ele lê o arquivo.',
+    '4. `pipeline:critico` com os critérios de aceite e, no PORTE grande, a análise. Ele lê o arquivo e devolve "VEREDITO: APROVADO" ou "VEREDITO: REVISAR".',
+    `5. Se REVISAR: mande ao criador só a lista de BLOQUEANTES (não a criação); depois o analista (porte grande) e o crítico revisam só esses itens. No máximo ${MAX_CYCLES} ciclos; passando disso, pare e mostre ao usuário os bloqueantes que restam.`,
+    '6. `pipeline:implementador`: ele aplica o arquivo aprovado, verifica e apaga `.pipeline/`.',
+    '',
+    '## Economia',
+    '- Nunca copie a criação no prompt de um agente: ela está em `.pipeline/criacao.md`. Passe só o plano, os critérios e as listas curtas.',
+    '- Os agentes não veem esta conversa nem o CLAUDE.md (só o orquestrador): ponha no prompt o que cada um precisa, nada além.',
+    '- Ao usuário, mostre no fim: o que foi feito, as SUGESTÕES do crítico e o resultado das verificações.',
     'O usuário desliga com /pipeline off.',
     '',
     '## Regras (regras.md)',
@@ -126,7 +194,9 @@ export const register: Register = on => {
           name: r.role,
           description: r.description,
           prompt: `${r.prompt}\n\n## Regras do usuário\n${regras}`,
+          model: r.model,
           ...(r.tools ? { tools: r.tools } : {}),
+          ...(r.isClaudeMdKept ? {} : { omitClaudeMd: true as const }),
         })
         .catch(() => {})
     }
@@ -151,6 +221,14 @@ export const register: Register = on => {
     await $.ui.open({ id: PANE, title: TITLE })
     return { text: 'Painel do pipeline aberto.' }
   })
+
+  const failed = { deny: 'pipeline: a trava de escrita falhou.' }
+  on('tool.call', { tool: 'Write' }, async ($, e, next) => (await refusal($, e.agentId, e.file_path)) ?? next(e)).catch(
+    ($, e, next) => (next.called ? next(e) : failed),
+  )
+  on('tool.call', { tool: 'Edit' }, async ($, e, next) => (await refusal($, e.agentId, e.file_path)) ?? next(e)).catch(
+    ($, e, next) => (next.called ? next(e) : failed),
+  )
 
   on('prompt.compose', async ($, e, next) => {
     const result = await next(e)
